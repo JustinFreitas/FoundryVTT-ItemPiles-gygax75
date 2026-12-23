@@ -1,5 +1,41 @@
 # Item Piles Changelog
 
+## Version 3.4.0-gygax75.1
+
+- Merged upstream Item Piles 3.4.0 + 3.4.1 (PR #866 Currency Holders, PR #869 module restructuring, PR #863 actor-type period fix)
+- Added Currency Holders support (coin pouches / container-held currencies, "Kept On" store configuration, merchant holder rules, Foundry light/dark color scheme, and canvas Token config button)
+- Ported all gygax75 fixes across PR #869 module restructuring:
+  - `src/applications/item-interactions.js`: `DropItemDialog` `{ quantity, createNewRow }` unpacking and `canStack` propagation across `_depositWithdrawItem`, `_dropItem`, and `_giveItem` alongside 3.4.0 `_confirmMoneyInItem`
+  - `src/helpers/transaction.js`: `canStack="no"` discrete row creation, `canStack="yes"` override, `_clearContainerId` guarded for systems without `IS_CONTAINED_PATH`, and full created-item delta quantity reporting
+  - `src/API/private-api.js`: `incomingFlags` propagation in `_transferItems`, `TokenDocument`/`Token` unwrapping + `PileUtilities.updateDocumentAttributes` in `_commitDocumentChanges`, and multi-stack item-currency `sellerChangeGiven` routed through `appendCurrencyChanges`
+  - `src/helpers/pile-utilities.js`: preserved `canItemStack` house rule alongside `isCurrencyHolder`, multi-stack top-level currency spending in `listCurrencySources`, `getUnpaidPaymentData` with 3.4.0 single-pass payment loop, V14 flag array coercion, and `DialogV2` confirmation
+  - `src/helpers/sharing-utilities.js`: expanded multi-stack `currency.items` in `getSplitPlan` so split ignores no secondary coin rows
+  - `src/foundry-hooks.js`, `src/foundry-ui-overrides.js`, `src/API/trade-api.js`, `src/helpers/utilities.js`: preserved V14 `DialogV2`, `TokenLayer`, `Ray`, `ApplicationV2` header actions, and `TokenHUD` fixes
+  - `src/stores/item-pile-store.js`, `src/stores/pile-item.js`, `src/stores/vault-store.js`: preserved `consolidate()`, multi-stack currency rows, `PileAttribute.documentQuantity` guard, `updateDocumentAttributes`, and `DropItemDialog` result unpacking
+
+## Version 3.4.1
+
+- Refactored some of the module's structure
+- Fixed warnings when actor type had a period in it (Thank you bhudnell on github!)
+
+## Version 3.4.0
+
+- Added support for Foundry's light or dark color scheme
+- Added a Token button to item pile, merchant and vault windows opened from the canvas, to configure only that placed token
+- Coins in containers, like a D&D 5e backpack, now count as the character's when the system's compatibility module supports it. Item Piles sets this up once in each world, and GMs can change it under "Currency Holders"
+- Added Currency Holders - these are definitions of items that can hold currency, like coin pouches or credit cards. You can set them up in the "Currency Holders" in Item Piles' system settings, and each system compatibility module can define them.
+  - Currency on these items are counted among the owning character's currencies when buying, selling, trading, looting, and depositing into vaults
+  - Each currency's "Kept On" setting configures where they are kept, which allows you to set up currencies that are only stored in certain containers
+  - Merchants sell Currency Holders with the currency inside
+  - Currency Holders set to "Not sold by merchants" hold a merchant's own money, and "Not bought by merchants" stops characters selling them to merchants
+  - **Note:** System compatibility modules may need some time to catch up, so be kind to your local module developers <3
+- Removed the "Delete when empty" option from merchants, vaults and other pile types that are never deleted when emptied
+- Fixed items inside a container staying behind when the container was given to another character, dropped on the canvas or bought from a merchant
+- Fixed coins being lost in player trades when both players offered the same currency item
+- Fixed buying several items from a merchant at once freezing the GM's game when the buyer could not afford them all together
+- Fixed players being unable to open an item pile after their selected token was deleted or the scene changed
+- And a boatload of other small issues
+
 ## Version 3.3.4-gygax75.5
 
 - Fixed critical partial `Take`/removal data loss and currency duplication in `Transaction.appendItemChanges` when `canStackItems` is `"no"` (`itemQuantity > 1`, `keepIfZero`, and currency deductions now decrement quantity instead of force-deleting stacks, and `itemsToNotDelete` resolves `documentExistingItem.id`)

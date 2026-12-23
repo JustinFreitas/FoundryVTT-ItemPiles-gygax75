@@ -7,7 +7,8 @@ import CONSTANTS from "../constants/constants.js";
 import SETTINGS from "../constants/settings.js";
 import ItemPileSocket from "../socket.js";
 import TradeAPI from "./trade-api.js";
-import PrivateAPI from "./private-api.js";
+import InterfaceAPI from "./interface-api.js";
+import ItemInteractions from "../applications/item-interactions.js";
 import { SYSTEMS } from "../systems.js";
 import ItemPileConfig from "../applications/item-pile-config/item-pile-config.js";
 import GiveItems from "../applications/dialogs/give-items-dialog/give-items-dialog.js";
@@ -137,6 +138,15 @@ class API {
 	}
 
 	/**
+	 * The kinds of items that hold currencies, such as credsticks or coin pouches
+	 *
+	 * @returns {Array<object>}
+	 */
+	static get CURRENCY_HOLDERS() {
+		return Helpers.getSetting(SETTINGS.CURRENCY_HOLDERS);
+	}
+
+	/**
 	 * The attributes for detecting item similarities
 	 *
 	 * @returns {Array<string>}
@@ -214,13 +224,21 @@ class API {
 			if (typeof currency.data !== "object") {
 				throw Helpers.custom_error("setCurrencies | currency.data must be of type object");
 			}
-			if (typeof currency.data.path !== "string" && typeof currency.data.uuid !== "string" && typeof currency.data.item !== "object") {
-				throw Helpers.custom_error("setCurrencies | currency.data must contain either \"path\" (string), \"uuid\" (string), or \"item\" (object)");
+			if (typeof currency.data.path !== "string" && typeof currency.data.key !== "string" && typeof currency.data.uuid !== "string" && typeof currency.data.item !== "object") {
+				throw Helpers.custom_error("setCurrencies | currency.data must contain either \"path\" (string), \"key\" (string), \"uuid\" (string), or \"item\" (object)");
 			}
 			if (currency.img && typeof currency.img !== "string") {
 				throw Helpers.custom_error("setCurrencies | currency.img must be of type string");
 			}
 		});
+		const problems = PileUtilities.getCurrencySetupProblems({
+			currencies: inCurrencies,
+			secondaryCurrencies: Helpers.getSetting(SETTINGS.SECONDARY_CURRENCIES),
+			holderTypes: Helpers.getSetting(SETTINGS.CURRENCY_HOLDERS)
+		});
+		if (problems.length) {
+			throw Helpers.custom_error(`setCurrencies | ${PileUtilities.describeCurrencySetupProblem(problems[0])}`);
+		}
 		return Helpers.setSetting(SETTINGS.CURRENCIES, inCurrencies);
 	}
 
@@ -247,13 +265,21 @@ class API {
 			if (typeof currency.data !== "object") {
 				throw Helpers.custom_error("setSecondaryCurrencies | currency.data must be of type object");
 			}
-			if (typeof currency.data.path !== "string" && typeof currency.data.uuid !== "string" && typeof currency.data.item !== "object") {
-				throw Helpers.custom_error("setSecondaryCurrencies | currency.data must contain either \"path\" (string), \"uuid\" (string), or \"item\" (object)");
+			if (typeof currency.data.path !== "string" && typeof currency.data.key !== "string" && typeof currency.data.uuid !== "string" && typeof currency.data.item !== "object") {
+				throw Helpers.custom_error("setSecondaryCurrencies | currency.data must contain either \"path\" (string), \"key\" (string), \"uuid\" (string), or \"item\" (object)");
 			}
 			if (currency.img && typeof currency.img !== "string") {
 				throw Helpers.custom_error("setSecondaryCurrencies | currency.img must be of type string");
 			}
 		});
+		const problems = PileUtilities.getCurrencySetupProblems({
+			currencies: Helpers.getSetting(SETTINGS.CURRENCIES),
+			secondaryCurrencies: inSecondaryCurrencies,
+			holderTypes: Helpers.getSetting(SETTINGS.CURRENCY_HOLDERS)
+		});
+		if (problems.length) {
+			throw Helpers.custom_error(`setSecondaryCurrencies | ${PileUtilities.describeCurrencySetupProblem(problems[0])}`);
+		}
 		return Helpers.setSetting(SETTINGS.SECONDARY_CURRENCIES, inSecondaryCurrencies);
 	}
 
@@ -328,6 +354,28 @@ class API {
 			}
 		});
 		return Helpers.setSetting(SETTINGS.ITEM_FILTERS, inFilters);
+	}
+
+	/**
+	 * Sets the kinds of items that hold currencies, such as credsticks or coin pouches
+	 *
+	 * @param {Array<object>} inHolderTypes   Holder types in the CURRENCY_HOLDERS format (see docs/api.md)
+	 * @returns {Promise}
+	 */
+	static async setCurrencyHolders(inHolderTypes) {
+		const errors = PileUtilities.validateCurrencyHolders(inHolderTypes);
+		if (errors.length) {
+			throw Helpers.custom_error(`setCurrencyHolders | ${errors[0]}`);
+		}
+		const problems = PileUtilities.getCurrencySetupProblems({
+			currencies: Helpers.getSetting(SETTINGS.CURRENCIES),
+			secondaryCurrencies: Helpers.getSetting(SETTINGS.SECONDARY_CURRENCIES),
+			holderTypes: inHolderTypes
+		});
+		if (problems.length) {
+			throw Helpers.custom_error(`setCurrencyHolders | ${PileUtilities.describeCurrencySetupProblem(problems[0])}`);
+		}
+		return Helpers.setSetting(SETTINGS.CURRENCY_HOLDERS, inHolderTypes);
 	}
 
 	/**
@@ -430,14 +478,16 @@ class API {
 	 *     type: string ["attribute"/"item"],
 	 *     img: string,
 	 *     abbreviation: string,
-	 *     data: Object<{ path: string }|{ uuid: string }|{ item: object }>,
+	 *     data: Object<{ path: string }|{ key: string }|{ uuid: string }|{ item: object }>,
+	 *     stores: undefined|Array<{ on: "actor" }|{ on: "holder", holder: string, path: string }>,
 	 *     exchangeRate: number
 	 *   }>,
 	 *   SECONDARY_CURRENCIES: Array<{
 	 *     type: string ["attribute"/"item"],
 	 *     img: string,
 	 *     abbreviation: string,
-	 *     data: Object<{ path: string }|{ uuid: string }|{ item: object }>
+	 *     data: Object<{ path: string }|{ key: string }|{ uuid: string }|{ item: object }>,
+	 *     stores: undefined|Array<{ on: "actor" }|{ on: "holder", holder: string, path: string }>
 	 *   }>,
 	 *   CURRENCY_DECIMAL_DIGITS: undefined/number
 	 * }>} inData
@@ -631,8 +681,8 @@ class API {
 			if (typeof currency.data !== "object") {
 				throw Helpers.custom_error("addSystemIntegration | CURRENCIES | currency.data must be of type object");
 			}
-			if (typeof currency.data.path !== "string" && typeof currency.data.uuid !== "string" && typeof currency.data.item !== "object") {
-				throw Helpers.custom_error("addSystemIntegration | CURRENCIES | currency.data must contain either \"path\" (string), \"uuid\" (string), or \"item\" (object)");
+			if (typeof currency.data.path !== "string" && typeof currency.data.key !== "string" && typeof currency.data.uuid !== "string" && typeof currency.data.item !== "object") {
+				throw Helpers.custom_error("addSystemIntegration | CURRENCIES | currency.data must contain either \"path\" (string), \"key\" (string), \"uuid\" (string), or \"item\" (object)");
 			}
 			if (currency.img && typeof currency.img !== "string") {
 				throw Helpers.custom_error("addSystemIntegration | CURRENCIES | currency.img must be of type string");
@@ -656,8 +706,8 @@ class API {
 				if (typeof currency.data !== "object") {
 					throw Helpers.custom_error("addSystemIntegration | SECONDARY_CURRENCIES | currency.data must be of type object");
 				}
-				if (typeof currency.data.path !== "string" && typeof currency.data.uuid !== "string" && typeof currency.data.item !== "object") {
-					throw Helpers.custom_error("addSystemIntegration | SECONDARY_CURRENCIES | currency.data must contain either \"path\" (string), \"uuid\" (string), or \"item\" (object)");
+				if (typeof currency.data.path !== "string" && typeof currency.data.key !== "string" && typeof currency.data.uuid !== "string" && typeof currency.data.item !== "object") {
+					throw Helpers.custom_error("addSystemIntegration | SECONDARY_CURRENCIES | currency.data must contain either \"path\" (string), \"key\" (string), \"uuid\" (string), or \"item\" (object)");
 				}
 				if (currency.img && typeof currency.img !== "string") {
 					throw Helpers.custom_error("addSystemIntegration | SECONDARY_CURRENCIES | currency.img must be of type string");
@@ -667,6 +717,22 @@ class API {
 
 		if (data["CURRENCY_DECIMAL_DIGITS"] && typeof data['CURRENCY_DECIMAL_DIGITS'] !== "number") {
 			throw Helpers.custom_error("addSystemIntegration | data.CURRENCY_DECIMAL_DIGITS must be of type number");
+		}
+
+		if (data['CURRENCY_HOLDERS'] !== undefined && data['CURRENCY_HOLDERS'] !== null) {
+			const holderErrors = PileUtilities.validateCurrencyHolders(data['CURRENCY_HOLDERS']);
+			if (holderErrors.length) {
+				throw Helpers.custom_error(`addSystemIntegration | ${holderErrors[0]}`);
+			}
+		}
+
+		const setupProblems = PileUtilities.getCurrencySetupProblems({
+			currencies: data['CURRENCIES'],
+			secondaryCurrencies: data['SECONDARY_CURRENCIES'] ?? [],
+			holderTypes: data['CURRENCY_HOLDERS'] ?? []
+		});
+		if (setupProblems.length) {
+			throw Helpers.custom_error(`addSystemIntegration | ${PileUtilities.describeCurrencySetupProblem(setupProblems[0])}`);
 		}
 
 		data['INTEGRATION'] = true;
@@ -757,11 +823,12 @@ class API {
 			});
 		}
 
+		let pileActor = false;
 		if (actor && !createActor) {
 			if (typeof actor !== "string") {
 				throw Helpers.custom_error(`createItemPile | actor must be of type string`);
 			}
-			let pileActor = await foundry.utils.fromUuid(actor);
+			pileActor = await foundry.utils.fromUuid(actor);
 			if (!pileActor) {
 				pileActor = game.actors.getName(actor);
 			}
@@ -795,6 +862,12 @@ class API {
 			items = items.map(item => {
 				return item instanceof Item ? item.toObject() : item;
 			})
+		}
+
+		if (items && pileActor?.prototypeToken?.actorLink && PileUtilities.isItemPileVault(pileActor)) {
+			const itemsToFit = PileUtilities.normalizeHolderItems(pileActor, items.map(item => item.item ?? item), { moved: false });
+			const canItemsFit = PileUtilities.fitItemsIntoVault(itemsToFit, pileActor, { mergeItems: false });
+			if (!canItemsFit) throw Helpers.custom_error(`createItemPile | The vault actor ${pileActor.name} cannot fit these items`, true);
 		}
 
 		return ItemPileSocket.executeAsGM(ItemPileSocket.HANDLERS.CREATE_PILE, {
@@ -1248,7 +1321,8 @@ class API {
 			.map(u => u.character))
 			.map(actor => Utilities.getUuid(actor));
 
-		return ItemPileSocket.executeAsGM(ItemPileSocket.HANDLERS.SPLIT_PILE, itemPileUuid, actorUuids, game.user.id, instigator);
+		const instigatorUuid = instigator ? Utilities.getUuid(Utilities.getActor(instigator)) : false;
+		return ItemPileSocket.executeAsGM(ItemPileSocket.HANDLERS.SPLIT_PILE, itemPileUuid, actorUuids, game.user.id, instigator, instigatorUuid);
 
 	}
 
@@ -1478,7 +1552,7 @@ class API {
 			}
 
 			return {
-				_id: item._id, quantity: itemData?.quantity ?? Utilities.getItemQuantity(item)
+				_id: item._id, quantity: Utilities.getRequestedQuantity(itemData, item)
 			}
 		});
 
@@ -1537,7 +1611,7 @@ class API {
 
 			return {
 				id: item._id,
-				quantity: Math.max(itemData?.quantity ?? Utilities.getItemQuantity(item), 0),
+				quantity: Math.max(Utilities.getRequestedQuantity(itemData, item), 0),
 				flags: foundry.utils.getProperty(itemData, CONSTANTS.FLAGS.ITEM)
 			}
 		});
@@ -1627,12 +1701,13 @@ class API {
 	 * @param {Actor/Token/TokenDocument} target                  The target whose attribute will have their quantity set
 	 * @param {object} attributes                                 An object with each key being an attribute path, and its value being the quantity to set
 	 * @param {object} options                                    Options to pass to the function
+	 * @param {boolean} [options.skipVaultLogging=false]          Whether to skip logging this action to the target actor if it is a vault
 	 * @param {string/boolean} [options.interactionId=false]      The interaction ID of this action
 	 *
-	 * @returns {Promise<object>}                                 An array containing a key value pair of the attribute path and the quantity of that attribute that was set
+	 * @returns {Promise<object>}                                 An object with each attribute path and how much its quantity changed
 	 *
 	 */
-	static setAttributes(target, attributes, { interactionId = false } = {}) {
+	static setAttributes(target, attributes, { skipVaultLogging = false, interactionId = false } = {}) {
 
 		const targetUuid = Utilities.getUuid(target);
 		if (!targetUuid) throw Helpers.custom_error(`setAttributes | Could not determine the UUID, please provide a valid target`);
@@ -1649,7 +1724,7 @@ class API {
 		}
 
 		return ItemPileSocket.executeAsGM(ItemPileSocket.HANDLERS.SET_ATTRIBUTES, targetUuid, attributes, game.user.id, {
-			interactionId
+			skipVaultLogging, interactionId
 		});
 
 	}
@@ -1706,6 +1781,7 @@ class API {
 		if (!targetUuid) throw Helpers.custom_error(`removeAttributes | Could not determine the UUID, please provide a valid target`);
 
 		const targetActor = Utilities.getActor(target);
+		const currencyPaths = PileUtilities.getCurrencyKeys(targetActor);
 
 		let attributesToSend = {};
 		if (Array.isArray(attributes)) {
@@ -1713,12 +1789,14 @@ class API {
 				if (typeof attribute !== "string") {
 					throw Helpers.custom_error(`removeAttributes | Each attribute in the array must be of type string`);
 				}
-				attributesToSend[attribute] = Number(foundry.utils.getProperty(targetActor, attribute));
+				attributesToSend[attribute] = PileUtilities.isHolderOnlyCurrency(targetActor, attribute)
+					? PileUtilities.getAttributeCurrencyQuantity(targetActor, attribute)
+					: Number(foundry.utils.getProperty(targetActor, attribute));
 			});
 		} else {
 			Object.entries(attributes).forEach(entry => {
 				const [attribute, quantity] = entry;
-				if (!foundry.utils.hasProperty(targetActor, attribute)) {
+				if (!currencyPaths.has(attribute) && !foundry.utils.hasProperty(targetActor, attribute)) {
 					throw Helpers.custom_error(`removeAttributes | Could not find attribute ${attribute} on target's actor with UUID "${targetUuid}"`);
 				}
 				if (!Helpers.isRealNumber(quantity) || quantity <= 0) {
@@ -1760,20 +1838,22 @@ class API {
 		const targetUuid = Utilities.getUuid(target);
 		if (!targetUuid) throw Helpers.custom_error(`transferAttributes | Could not determine the UUID, please provide a valid target`);
 		const targetActor = Utilities.getActor(target);
+		const currencyPaths = PileUtilities.getCurrencyKeys(sourceActor);
+		const hasAttribute = (path) => currencyPaths.has(path) || foundry.utils.hasProperty(sourceActor, path);
 
 		if (Array.isArray(attributes)) {
 			attributes.forEach(attribute => {
 				if (typeof attribute !== "string") {
 					throw Helpers.custom_error(`transferAttributes | Each attribute in the array must be of type string`);
 				}
-				if (!foundry.utils.hasProperty(sourceActor, attribute)) {
+				if (!hasAttribute(attribute)) {
 					throw Helpers.custom_error(`transferAttributes | Could not find attribute ${attribute} on source's actor with UUID "${targetUuid}"`);
 				}
 			});
 		} else {
 			Object.entries(attributes).forEach(entry => {
 				const [attribute, quantity] = entry;
-				if (!foundry.utils.hasProperty(sourceActor, attribute)) {
+				if (!hasAttribute(attribute)) {
 					throw Helpers.custom_error(`transferAttributes | Could not find attribute ${attribute} on source's actor with UUID "${targetUuid}"`);
 				}
 				if (!Helpers.isRealNumber(quantity) || quantity <= 0) {
@@ -1933,7 +2013,7 @@ class API {
 		}
 
 		return ItemPileSocket.executeAsGM(ItemPileSocket.HANDLERS.COMBINE_ITEM_PILES, targetUuid, sourceUuids, game.user.id, {
-			itemFilters, interactionId
+			itemFilters, targetItemPileFlags, interactionId
 		});
 
 	}
@@ -2119,7 +2199,7 @@ class API {
 			throw Helpers.custom_error(`updateCurrency | currencies must be of type string`)
 		}
 
-		const currenciesToUpdate = PileUtilities.getPriceFromString(currencies).currencies
+		const currenciesToUpdate = PileUtilities.getPriceFromString(currencies, PileUtilities.getCurrencyList(targetActor)).currencies
 			.filter(currency => Helpers.isRealNumber(currency.quantity) && currency.quantity >= 0);
 
 		if (!currenciesToUpdate.length) {
@@ -2150,7 +2230,7 @@ class API {
 			throw Helpers.custom_error(`addCurrency | currencies must be of type string`)
 		}
 
-		const currenciesToAdd = PileUtilities.getPriceFromString(currencies).currencies
+		const currenciesToAdd = PileUtilities.getPriceFromString(currencies, PileUtilities.getCurrencyList(targetActor)).currencies
 			.filter(currency => Helpers.isRealNumber(currency.quantity) && currency.quantity > 0);
 
 		if (!currenciesToAdd.length) {
@@ -2181,7 +2261,7 @@ class API {
 		let overallCost;
 		let secondaryPrices = false;
 		if (typeof currencies === "string") {
-			const priceData = PileUtilities.getPriceFromString(currencies)
+			const priceData = PileUtilities.getPriceFromString(currencies, PileUtilities.getCurrencyList(targetActor))
 			const currenciesToRemove = priceData.currencies.filter(currency => Helpers.isRealNumber(currency.quantity) && currency.quantity > 0);
 			if (!currenciesToRemove.length) {
 				throw Helpers.custom_error(`removeCurrencies | Could not determine currencies to remove with string "${currencies}"`);
@@ -2216,11 +2296,13 @@ class API {
 	 * @param {string} currencies                               A string of currencies to transfer (eg, "5gp 25sp")
 	 * @param {object} options                                  Options to pass to the function
 	 * @param {boolean} [options.change=true]                   Whether the source actor can get change back
+	 * @param {boolean} [options.exact=false]                   Whether to move exactly the given amount of each currency,
+	 *                                                          without paying with other currencies or giving change
 	 * @param {string/boolean} [options.interactionId=false]    The ID of this interaction
 	 *
 	 * @returns {Promise<object>}                               An object containing the items and attributes transferred to the target
 	 */
-	static transferCurrencies(source, target, currencies, { change = true, interactionId = false } = {}) {
+	static transferCurrencies(source, target, currencies, { change = true, exact = false, interactionId = false } = {}) {
 
 		const sourceActor = Utilities.getActor(source);
 		const sourceUuid = Utilities.getUuid(sourceActor);
@@ -2233,7 +2315,7 @@ class API {
 		let overallCost;
 		let secondaryPrices = false;
 		if (typeof currencies === "string") {
-			const priceData = PileUtilities.getPriceFromString(currencies)
+			const priceData = PileUtilities.getPriceFromString(currencies, PileUtilities.getCurrencyList(sourceActor))
 			const currenciesToRemove = priceData.currencies.filter(currency => Helpers.isRealNumber(currency.quantity) && currency.quantity > 0);
 			if (!currenciesToRemove.length) {
 				throw Helpers.custom_error(`transferCurrencies | Could not determine currencies to remove with string "${currencies}"`);
@@ -2244,19 +2326,27 @@ class API {
 			throw Helpers.custom_error(`transferCurrencies | price must be of type string`);
 		}
 
-		const paymentData = PileUtilities.getPaymentData({
-			purchaseData: [{ cost: overallCost, quantity: 1, secondaryPrices }], buyer: sourceActor
+		if (exact) {
+			if (!PileUtilities.canAffordExactCurrencies(sourceActor, currencies)) {
+				throw Helpers.custom_error(`transferCurrencies | ${sourceActor.name} does not have "${currencies}" to transfer`);
+			}
+		} else {
+			const paymentData = PileUtilities.getPaymentData({
+				purchaseData: [{ cost: overallCost, quantity: 1, secondaryPrices }], buyer: sourceActor
+			});
+
+			if (!paymentData.canBuy) {
+				throw Helpers.custom_error(`transferCurrencies | ${sourceActor.name} cannot afford to transfer "${currencies}"`);
+			}
+
+			if (!change && paymentData.buyerChange.length) {
+				throw Helpers.custom_error(`transferCurrencies | ${sourceActor.name} cannot afford to transfer "${currencies}" without receiving change!`);
+			}
+		}
+
+		return ItemPileSocket.executeAsGM(ItemPileSocket.HANDLERS.TRANSFER_CURRENCIES, sourceUuid, targetUuid, currencies, game.user.id, {
+			exact, interactionId
 		});
-
-		if (!paymentData.canBuy) {
-			throw Helpers.custom_error(`transferCurrencies | ${sourceActor.name} cannot afford to transfer "${currencies}"`);
-		}
-
-		if (!change && paymentData.buyerChange.length) {
-			throw Helpers.custom_error(`transferCurrencies | ${sourceActor.name} cannot afford to transfer "${currencies}" without receiving change!`);
-		}
-
-		return ItemPileSocket.executeAsGM(ItemPileSocket.HANDLERS.TRANSFER_CURRENCIES, sourceUuid, targetUuid, currencies, game.user.id, { interactionId });
 
 	}
 
@@ -2441,11 +2531,14 @@ class API {
 	 * @param {Actor/TokenDocument/Token} target      The target to get the currencies from
 	 * @param {object} [options]                      Object containing optional parameters
 	 * @param {Boolean} [options.getAll]              Whether to get all the currencies, regardless of quantity
+	 * @param {Boolean} [options.secondary]           Whether to include secondary currencies
+	 * @param {Boolean} [options.includeHolders]      Whether to add the currencies held by the target's currency holders
+	 *                                                (such as coins in containers) to each currency's quantity
 	 *
 	 * @returns {Array<object>}                       An array of objects containing the data about each currency
 	 */
-	static getActorCurrencies(target, { getAll = false, secondary = true } = {}) {
-		return PileUtilities.getActorCurrencies(target, { getAll, secondary });
+	static getActorCurrencies(target, { getAll = false, secondary = true, includeHolders = false } = {}) {
+		return PileUtilities.getActorCurrencies(target, { getAll, secondary, includeHolders });
 	}
 
 	static updateTokenHud() {
@@ -2514,7 +2607,7 @@ class API {
 		}
 
 		if (userIds.length === 1 && userIds[0] === game.user.id) {
-			return PrivateAPI._renderItemPileInterface(targetUuid, {
+			return InterfaceAPI._renderItemPileInterface(targetUuid, {
 				inspectingTargetUuid, useDefaultCharacter, remote: true
 			})
 		}
@@ -2576,7 +2669,7 @@ class API {
 		}
 
 		if (userIds.length === 1 && userIds[0] === game.user.id) {
-			return PrivateAPI._unrenderItemPileInterface(targetUuid, { remote: true });
+			return InterfaceAPI._unrenderItemPileInterface(targetUuid, { remote: true });
 		}
 
 		for (const userId of userIds) {
@@ -2730,7 +2823,7 @@ class API {
 	static async giveItem(item) {
 		const result = await GiveItems.show(item);
 		if (!result) return;
-		return PrivateAPI._giveItem({
+		return ItemInteractions._giveItem({
 			itemData: {
 				item: item.toObject(),
 				quantity: result.quantity
@@ -2749,9 +2842,22 @@ class API {
 		return PileUtilities.fitItemsIntoVault(items, vaultActor);
 	}
 
-	static async registerItemPileType(type, label, flags = []) {
+	/**
+	 * Registers a custom item pile type
+	 *
+	 * @param {string} type
+	 * @param {string} label
+	 * @param {Array|object} [flags]           The settings shown for this pile type in the item pile config
+	 * @param {object} [options]
+	 * @param {string} [options.kind]          "physical" (default) or "merchant": how money behaves on piles of this type
+	 */
+	static async registerItemPileType(type, label, flags = [], { kind = CONSTANTS.ACTOR_KINDS.PHYSICAL } = {}) {
+		if (![CONSTANTS.ACTOR_KINDS.PHYSICAL, CONSTANTS.ACTOR_KINDS.MERCHANT].includes(kind)) {
+			throw Helpers.custom_error(`registerItemPileType | options.kind must be "physical" or "merchant"`);
+		}
 		game.i18n.translations['ITEM-PILES'].Types[type] = "Custom: " + label;
 		CONSTANTS.CUSTOM_PILE_TYPES[type] = flags;
+		CONSTANTS.CUSTOM_PILE_KINDS[type] = kind;
 	}
 
 	static isItemInvalid(item) {

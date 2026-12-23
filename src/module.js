@@ -3,13 +3,14 @@ import "./styles/styles.scss";
 import CONSTANTS from "./constants/constants.js";
 import registerUIOverrides from "./foundry-ui-overrides.js";
 import { registerLibwrappers, registerSystemLibwrappers } from "./libwrapper.js";
-import { applySystemSpecificStyles, checkSystem, patchCurrencySettings, registerSettings } from "./settings.js";
-import { registerHotkeysPost, registerHotkeysPre } from "./hotkeys.js";
-import Socket from "./socket.js";
+import { applySystemSpecificStyles, patchCurrencySettings, seedContainerHolders, seedVaultStyles } from "./settings.js";
+import { checkSystem, registerSettings } from "./settings-registration.js";
+import { registerHotkeys } from "./hotkeys.js";
+import registerSockets from "./socket-bindings.js";
 import API from "./API/api.js";
 import TradeAPI from "./API/trade-api.js";
 import ChatAPI from "./API/chat-api.js";
-import PrivateAPI from "./API/private-api.js";
+import FoundryHooks from "./foundry-hooks.js";
 import * as Helpers from "./helpers/helpers.js";
 import runMigrations from "./migrations.js"
 
@@ -29,7 +30,7 @@ Hooks.once("init", async () => {
 
 	//CONFIG.debug.hooks = true;
 	registerSettings();
-	registerHotkeysPre();
+	registerHotkeys();
 	registerUIOverrides();
 	setupCaches();
 	setupPlugins("init");
@@ -81,6 +82,16 @@ Hooks.once("init", async () => {
 			}, { inPlace: false });
 		}
 	});
+
+	// TODO: Remove this patch when upgrading to TRL 0.3, which strips these classes in the SvelteApp constructor.
+	const injectHTML = SvelteApplication.prototype._injectHTML;
+	SvelteApplication.prototype._injectHTML = function (...args) {
+		this.options.classes = [
+			...this.options.classes.filter(cls => cls !== "themed" && !cls.startsWith("theme-") && cls !== "item-piles-window"),
+			"item-piles-window"
+		];
+		return injectHTML.apply(this, args);
+	};
 });
 
 Hooks.once("ready", () => {
@@ -101,26 +112,23 @@ Hooks.once("ready", () => {
 			}
 		}
 
-		const socketSuccessful = Socket.initialize();
+		const socketSuccessful = registerSockets();
 		if (!socketSuccessful) {
 			throw Helpers.custom_error(`Item Piles could not initialize the 'socketlib' module, which it depends on - please reinstall it to ensure you are on a functioning version.`)
 		}
 
 		registerLibwrappers();
 
-		PrivateAPI.initialize();
+		FoundryHooks.initialize();
 		TradeAPI.initialize();
 		ChatAPI.initialize();
 
-		registerHotkeysPost();
 		initializeCompendiumCache();
 		setupPlugins("ready");
 
-		ChatAPI.disablePastTradingButtons();
+		TradeAPI.disablePastTradingButtons();
 
 		Hooks.callAll(CONSTANTS.HOOKS.READY);
-
-		registerSystemLibwrappers();
 
 		displayChatMessage();
 
@@ -130,10 +138,15 @@ Hooks.once("ready", () => {
 
 Hooks.once(CONSTANTS.HOOKS.READY, async () => {
 	setTimeout(async () => {
+		// Deferred so that integrations which await between addSystemIntegration calls have finished registering.
+		registerSystemLibwrappers();
+
 		if (game.user.isGM) {
 			await checkSystem();
 			await patchCurrencySettings();
+			await seedVaultStyles();
 			await runMigrations();
+			await seedContainerHolders();
 		}
 
 		if (SYSTEMS.DATA.SYSTEM_HOOKS) {
@@ -149,7 +162,8 @@ Hooks.on(CONSTANTS.HOOKS.RESET_SETTINGS, async () => {
 	for (let setting of game.settings.storage.get("world").filter(setting => setting.key.startsWith(`${CONSTANTS.MODULE_NAME}.`))) {
 		await setting.delete();
 	}
-	checkSystem();
+	await checkSystem();
+	await seedVaultStyles();
 })
 
 

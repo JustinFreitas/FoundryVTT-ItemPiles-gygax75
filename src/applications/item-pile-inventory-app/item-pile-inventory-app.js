@@ -1,7 +1,6 @@
 import { SvelteApplication } from '#runtime/svelte/application';
 import ItemPileInventoryShell from "./item-pile-inventory-shell.svelte";
 import * as Utilities from "../../helpers/utilities.js";
-import ItemPileConfig from "../item-pile-config/item-pile-config.js";
 import * as Helpers from "../../helpers/helpers.js";
 import UserSelectDialog from "../dialogs/user-select-dialog/user-select-dialog.js";
 import SETTINGS from "../../constants/settings.js";
@@ -34,6 +33,7 @@ export default class ItemPileInventoryApp extends SvelteApplication {
 
 		this.actor = actor;
 		this.recipient = recipient;
+		this.tokenUuid = options.tokenUuid ?? actor?.token?.uuid ?? null;
 
 		Helpers.hooks.callAll(CONSTANTS.HOOKS.OPEN_INTERFACE, this, actor, recipient, options, dialogData);
 
@@ -62,6 +62,7 @@ export default class ItemPileInventoryApp extends SvelteApplication {
 		const apps = this.getActiveApps(source);
 		if (apps.length) {
 			for (let app of apps) {
+				if (options.tokenUuid) app.tokenUuid = options.tokenUuid;
 				app.render(false, { focus: true });
 			}
 			return;
@@ -123,9 +124,10 @@ export default class ItemPileInventoryApp extends SvelteApplication {
 					class: "item-piles-configure-pile",
 					icon: "fas fa-box-open",
 					onclick: () => {
-						ItemPileConfig.show(this.actor);
+						game.itempiles.apps.ItemPileConfig.show(this.actor);
 					}
-				}
+				},
+				...Helpers.getConfigureTokenHeaderButtons(this.tokenUuid)
 			);
 		}
 

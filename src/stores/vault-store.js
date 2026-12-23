@@ -4,6 +4,7 @@ import CONSTANTS from "../constants/constants.js";
 import { PileItem } from "./pile-item.js";
 import * as Utilities from "../helpers/utilities.js";
 import PrivateAPI from "../API/private-api.js";
+import ItemInteractions from "../applications/item-interactions.js";
 import ItemPileSocket from "../socket.js";
 import DropItemDialog from "../applications/dialogs/drop-item-dialog/drop-item-dialog.js";
 import { TJSDialog } from "#runtime/svelte/application";
@@ -11,7 +12,7 @@ import CustomDialog from "../applications/components/CustomDialog.svelte";
 import * as PileUtilities from "../helpers/pile-utilities.js";
 import * as helpers from "../helpers/helpers.js";
 import * as Helpers from "../helpers/helpers.js";
-import { SYSTEMS } from "../systems.js";
+import SETTINGS from "../constants/settings.js";
 import { isItemValidBasedOnProperties } from "../helpers/pile-utilities.js";
 
 export class VaultStore extends ItemPileStore {
@@ -403,7 +404,7 @@ export class VaultStore extends ItemPileStore {
 		foundry.utils.setProperty(itemData, CONSTANTS.FLAGS.ITEM + ".y", validPosition.y);
 		foundry.utils.setProperty(itemData, CONSTANTS.FLAGS.ITEM + ".flipped", validPosition.flipped);
 
-		return PrivateAPI._depositWithdrawItem({
+		return ItemInteractions._depositWithdrawItem({
 			source, target, itemData: {
 				item: itemData,
 			}, gridPosition: validPosition
@@ -501,11 +502,12 @@ export class VaultItem extends PileItem {
 			if (rarityColor) {
 				this.style.set({ "box-shadow": `inset 0px 0px 7px 0px ${rarityColor}` });
 			} else {
-				this.style.set(SYSTEMS.DATA?.VAULT_STYLES ? SYSTEMS.DATA?.VAULT_STYLES.filter(style => {
+				const vaultStyles = Helpers.getSetting(SETTINGS.VAULT_STYLES) ?? [];
+				this.style.set(vaultStyles.filter(style => {
 					return foundry.utils.getProperty(this.item, style.path) === style.value;
 				}).reduce((acc, style) => {
 					return foundry.utils.mergeObject(acc, style.styling);
-				}, {}) : {});
+				}, {}));
 			}
 		});
 		this.subscribeTo(this.itemFlagData, (data) => {

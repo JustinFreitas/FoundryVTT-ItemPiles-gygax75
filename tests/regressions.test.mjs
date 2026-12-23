@@ -201,7 +201,8 @@ globalThis.$ = () => {
 	jq.append = () => jq;
 	return jq;
 };
-globalThis.document = { body: { addEventListener() {} }, getElementById: () => ({}) };
+globalThis.document = { body: { addEventListener() {} }, getElementById: () => ({}), adoptedStyleSheets: [] };
+globalThis.CSSStyleSheet = class { replaceSync() {} };
 globalThis.ui = { windows: {}, notifications: { info() {}, warn() {}, error() {}, notify() {} } };
 globalThis.KeyboardManager = { MODIFIER_KEYS: { CONTROL: "Control", ALT: "Alt", SHIFT: "Shift" } };
 globalThis.Hooks = {
@@ -242,6 +243,7 @@ const settingsStore = new Map([
 		}
 	]],
 	["secondaryCurrencies", []],
+	["currencyHolders", []],
 	["currencyDecimalDigits", 0.00001],
 	["debug", false],
 	["outputToChat", 0],
@@ -294,6 +296,12 @@ globalThis.foundry = {
 	documents: {
 		BaseActor: MockActor,
 		BaseItem: MockItem
+	},
+	abstract: {
+		Document: class {}
+	},
+	data: {
+		operators: {}
 	},
 	canvas: {
 		geometry: {
@@ -359,7 +367,9 @@ const Utilities = await import("../src/helpers/utilities.js");
 const { SYSTEMS } = await import("../src/systems.js");
 const { default: ItemPileStore } = await import("../src/stores/item-pile-store.js");
 const { default: PrivateAPI } = await import("../src/API/private-api.js");
+const { default: ItemInteractions } = await import("../src/applications/item-interactions.js");
 const { default: DropItemDialog } = await import("../src/applications/dialogs/drop-item-dialog/drop-item-dialog.js");
+const SharingUtilities = await import("../src/helpers/sharing-utilities.js");
 
 Utilities.refreshItemTypesThatCanStack();
 
@@ -480,7 +490,7 @@ test("ItemPileStore.consolidate merges stackables while protecting containers, w
 	assert.ok(pileActor.items.get("pot1000000000000") && pileActor.items.get("pot2000000000000"), "items with distinct descriptions must not be merged");
 });
 
-test("PrivateAPI._depositWithdrawItem unpacks { quantity, createNewRow } from DropItemDialog.show and respects cancel", async () => {
+test("ItemInteractions._depositWithdrawItem unpacks { quantity, createNewRow } from DropItemDialog.show and respects cancel", async () => {
 	const sourceActor = new MockActor({
 		flags: { "item-piles": { data: { enabled: false } } }
 	});
@@ -495,7 +505,7 @@ test("PrivateAPI._depositWithdrawItem unpacks { quantity, createNewRow } from Dr
 	};
 
 	DropItemDialog.show = async () => null;
-	await PrivateAPI._depositWithdrawItem({
+	await ItemInteractions._depositWithdrawItem({
 		source: sourceActor,
 		target: vaultActor,
 		itemData: {
@@ -506,7 +516,7 @@ test("PrivateAPI._depositWithdrawItem unpacks { quantity, createNewRow } from Dr
 	assert.equal(transferredPayload, null, "cancelling DropItemDialog aborts vault deposit");
 
 	DropItemDialog.show = async () => ({ quantity: 4, createNewRow: true });
-	await PrivateAPI._depositWithdrawItem({
+	await ItemInteractions._depositWithdrawItem({
 		source: sourceActor,
 		target: vaultActor,
 		itemData: {
@@ -572,4 +582,172 @@ test("ApplicationV2 header controls register action handlers and resolve app.doc
 	assert.equal(actorButtons.length, 1);
 	assert.equal(actorButtons[0].action, "item-piles-configure-actor");
 	assert.equal(typeof v2ActorSheet.options.actions["item-piles-configure-actor"], "function");
+});
+
+test("Transaction respects canStackItems='no' on existing qty>1 row and honors explicit canStack='yes' override", async () => {
+	const pileActor = new MockActor({
+		flags: { "item-piles": { data: { enabled: true, type: "pile", canStackItems: "no" } } },
+		items: [
+			{
+				_id: "torchExisting001",
+				name: "Torches",
+				type: "item",
+				system: { quantity: { value: 5 }, cost: 1, weight: 10, treasure: false }
+			}
+		]
+	});
+
+	const txNew = new Transaction(pileActor);
+	await txNew.appendItemChanges([
+		{ item: { name: "Torches", type: "item", system: { quantity: { value: 3 }, cost: 1, weight: 10, treasure: false } }, quantity: 3 }
+	]);
+	const prepNew = txNew.prepare();
+	assert.equal(prepNew.itemsToCreate.length, 1, "adding to canStackItems='no' pile creates new row even when existing qty > 1");
+	assert.equal(prepNew.itemsToUpdate.length, 0);
+
+	const txMerge = new Transaction(pileActor);
+	await txMerge.appendItemChanges([
+		{
+			item: {
+				name: "Torches",
+				type: "item",
+				system: { quantity: { value: 3 }, cost: 1, weight: 10, treasure: false },
+				flags: { "item-piles": { item: { canStack: "yes" } } }
+			},
+			quantity: 3
+		}
+	]);
+	const prepMerge = txMerge.prepare();
+	assert.equal(prepMerge.itemsToCreate.length, 0, "explicit canStack='yes' merges into existing row");
+	assert.equal(prepMerge.itemsToUpdate.length, 1);
+	assert.equal(prepMerge.itemsToUpdate[0].system.quantity.value, 8);
+});
+
+test("3.4.0 Currency Holders: canItemStack returns false for holders, and getCurrencySources includes all top-level multi-stack currency items", () => {
+	settingsStore.set("currencyHolders", [
+		{
+			id: "coin-pouch",
+			name: "Coin Pouch",
+			itemTypes: ["container"],
+			itemFilters: [],
+			currencies: []
+		}
+	]);
+
+	const pileActor = new MockActor({
+		flags: { "item-piles": { data: { enabled: true, type: "pile", canStackItems: "yes" } } },
+		items: [
+			{ _id: "gold100000000001", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 50 }, cost: 1, weight: 1, treasure: true } },
+			{ _id: "gold200000000002", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 30 }, cost: 1, weight: 1, treasure: true } }
+		]
+	});
+
+	const pouch = { name: "Coin Pouch", type: "container", system: { quantity: { value: 1 } } };
+	assert.equal(PileUtilities.canItemStack(pouch, pileActor), false, "currency holders must never stack");
+
+	const gpCurrency = settingsStore.get("currencies")[0];
+	const sources = PileUtilities.getCurrencySources(pileActor, gpCurrency);
+	assert.equal(sources.length, 2, "all top-level currency stacks must be returned as payment sources");
+	assert.equal(sources[0].own, true);
+	assert.equal(sources[1].own, false);
+	assert.equal(sources[0].item.id, "gold100000000001");
+	assert.equal(sources[1].item.id, "gold200000000002");
+
+	settingsStore.set("currencyHolders", []);
+});
+
+test("Transaction._clearContainerId clears dangling containerId when IS_CONTAINED_PATH is unconfigured", async () => {
+	const pileActor = new MockActor({
+		flags: { "item-piles": { data: { enabled: true, type: "pile", canStackItems: "no" } } }
+	});
+	const tx = new Transaction(pileActor);
+	await tx.appendItemChanges([
+		{
+			item: {
+				name: "Rope",
+				type: "item",
+				system: { quantity: { value: 1 }, containerId: "oldContainer1234" }
+			},
+			quantity: 1
+		}
+	]);
+	const prepared = tx.prepare();
+	assert.equal(prepared.itemsToCreate.length, 1);
+	assert.equal(prepared.itemsToCreate[0].system.containerId, "", "dangling containerId must be cleared without IS_CONTAINED_PATH");
+});
+
+test("PrivateAPI._commitDocumentChanges unwraps TokenDocument and calls ATTRIBUTE_UPDATE_HANDLER", async () => {
+	const actor = new MockActor({ system: { derivedGold: 10 } });
+	const tokenDoc = Object.assign(new MockTokenDocument(), { actor });
+	foundry.utils.fromUuidSync = (uuid) => (uuid === "Scene.1.Token.1" ? tokenDoc : null);
+
+	let seenDoc = null;
+	SYSTEMS._currentSystem = {
+		...SYSTEMS.DEFAULT_SETTINGS,
+		ATTRIBUTE_UPDATE_HANDLER: async (doc, changes) => {
+			seenDoc = doc;
+			changes["system.bankGold"] = 77;
+			return changes;
+		}
+	};
+
+	await PrivateAPI._commitDocumentChanges("Scene.1.Token.1", { documentChanges: { "system.derivedGold": 5 } });
+	assert.equal(seenDoc, actor, "TokenDocument must unwrap to its actor before updateDocumentAttributes");
+	assert.equal(actor.system.bankGold, 77);
+	SYSTEMS._currentSystem = false;
+});
+
+test("Bug #2: sellerChangeGiven routes multi-stack item currency through appendCurrencyChanges without negative stacks", async () => {
+	const merchant = new MockActor({
+		name: "Shopkeeper",
+		flags: { "item-piles": { data: { enabled: true, type: "merchant", keepZeroQuantity: false, canStackItems: "no" } } },
+		items: [
+			{ _id: "spRow10000000001", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 5 }, cost: 1, weight: 1, treasure: true } },
+			{ _id: "spRow20000000002", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 5 }, cost: 1, weight: 1, treasure: true } }
+		]
+	});
+
+	const gpCurrency = settingsStore.get("currencies")[0];
+	const tx = new Transaction(merchant);
+	await tx.appendCurrencyChanges(
+		[{ ...gpCurrency, quantity: 8 }],
+		{ remove: true, keepIfZero: false }
+	);
+	const prepared = tx.prepare();
+
+	for (const update of prepared.itemsToUpdate) {
+		assert.ok(update.system.quantity.value >= 0, `stack ${update._id} must never go negative (got ${update.system.quantity.value})`);
+	}
+	assert.equal(prepared.itemsToUpdate.find(u => u._id === "spRow10000000001")?.system.quantity.value, 0);
+	assert.equal(prepared.itemsToUpdate.find(u => u._id === "spRow20000000002")?.system.quantity.value, 2);
+
+	const { readFileSync } = await import("node:fs");
+	const privateApiSrc = readFileSync(new URL("../src/API/private-api.js", import.meta.url), "utf8");
+	const sellerChangeBlock = privateApiSrc.match(/for \(const change of itemPrices\.sellerChangeGiven\) \{[\s\S]*?\n\t\t\t\}/)?.[0] ?? "";
+	assert.ok(sellerChangeBlock.includes("sellerTransaction.appendCurrencyChanges"), "sellerChangeGiven must route through appendCurrencyChanges");
+	assert.ok(!sellerChangeBlock.includes("sellerTransaction.appendItemChanges"), "sellerChangeGiven must not call appendItemChanges directly on items[0]");
+});
+
+test("Bug #3: SharingUtilities.getSplitPlan expands multi-stack currency.items so secondary coin rows are split", () => {
+	const pileActor = new MockActor({
+		name: "Loot Pile",
+		flags: { "item-piles": { data: { enabled: true, type: "pile", canStackItems: "no", shareCurrenciesEnabled: true, splitAllEnabled: true } } },
+		items: [
+			{ _id: "gpSmall000000001", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 3 }, cost: 1, weight: 1, treasure: true } },
+			{ _id: "gpLarge000000002", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 100 }, cost: 1, weight: 1, treasure: true } }
+		]
+	});
+	const targets = [
+		new MockActor({ name: "P1" }),
+		new MockActor({ name: "P2" }),
+		new MockActor({ name: "P3" }),
+		new MockActor({ name: "P4" })
+	];
+
+	const plan = SharingUtilities.getSplitPlan(pileActor, targets);
+	assert.equal(plan.itemCurrencies.length, 2, "both top-level Gold Coins stacks must appear in plan.itemCurrencies");
+	assert.deepEqual(
+		plan.itemCurrencies.map(entry => [entry.item.id, entry.item.system.quantity.value]),
+		[["gpSmall000000001", 3], ["gpLarge000000002", 100]]
+	);
 });
