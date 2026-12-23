@@ -1,5 +1,4 @@
 import { SvelteApplication } from '#runtime/svelte/application';
-import ItemPileConfig from "../item-pile-config/item-pile-config";
 import MerchantAppShell from "./merchant-app-shell.svelte";
 import * as Helpers from "../../helpers/helpers.js";
 import UserSelectDialog from "../dialogs/user-select-dialog/user-select-dialog.js";
@@ -26,6 +25,7 @@ export default class MerchantApp extends SvelteApplication {
 		}, dialogData);
 		this.merchant = merchant;
 		this.recipient = recipient;
+		this.tokenUuid = options.tokenUuid ?? merchant?.token?.uuid ?? null;
 		Helpers.hooks.callAll(CONSTANTS.HOOKS.OPEN_INTERFACE, this, merchant, recipient, options, dialogData);
 	}
 
@@ -50,7 +50,10 @@ export default class MerchantApp extends SvelteApplication {
 		const result = Helpers.hooks.call(CONSTANTS.HOOKS.PRE_OPEN_INTERFACE, merchantActor, recipientActor, options, dialogData);
 		if (result === false) return;
 		const app = this.getActiveApp(merchant);
-		if (app) return app.render(false, { focus: true });
+		if (app) {
+			if (options.tokenUuid) app.tokenUuid = options.tokenUuid;
+			return app.render(false, { focus: true });
+		}
 		return new Promise((resolve) => {
 			options.resolve = resolve;
 			new this(merchant, recipientActor, options, dialogData).render(true, { focus: true, bypassItemPiles: true });
@@ -104,9 +107,10 @@ export default class MerchantApp extends SvelteApplication {
 					class: "item-piles-configure-pile",
 					icon: "fas fa-box-open",
 					onclick: () => {
-						ItemPileConfig.show(this.merchant);
+						game.itempiles.apps.ItemPileConfig.show(this.merchant);
 					}
-				}
+				},
+				...Helpers.getConfigureTokenHeaderButtons(this.tokenUuid)
 			);
 		}
 		return newButtons.concat(buttons);
