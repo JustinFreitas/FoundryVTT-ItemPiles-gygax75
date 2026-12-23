@@ -1878,15 +1878,12 @@ export default class PrivateAPI {
 		if (!sellerInfiniteCurrencies) {
 			for (const change of itemPrices.sellerChangeGiven) {
 				if (!change.quantity) continue;
-				if (change.type === "attribute") {
-					await sellerTransaction.appendCurrencyChanges([change], {
-						remove: true, excludeHolders: tradedItemIds, keepHolders: keptItemIds
-					});
-				} else {
-					await sellerTransaction.appendItemChanges([{
-						item: change.data.item, quantity: change.quantity
-					}], { remove: true, type: "currency", keepIfZero: sellerKeepZeroQuantity });
-				}
+				await sellerTransaction.appendCurrencyChanges([change], {
+					remove: true,
+					keepIfZero: change.type === "attribute" ? undefined : sellerKeepZeroQuantity,
+					excludeHolders: tradedItemIds,
+					keepHolders: keptItemIds
+				});
 			}
 		}
 

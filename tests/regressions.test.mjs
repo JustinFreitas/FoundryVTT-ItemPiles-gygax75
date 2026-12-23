@@ -369,6 +369,7 @@ const { default: ItemPileStore } = await import("../src/stores/item-pile-store.j
 const { default: PrivateAPI } = await import("../src/API/private-api.js");
 const { default: ItemInteractions } = await import("../src/applications/item-interactions.js");
 const { default: DropItemDialog } = await import("../src/applications/dialogs/drop-item-dialog/drop-item-dialog.js");
+const SharingUtilities = await import("../src/helpers/sharing-utilities.js");
 
 Utilities.refreshItemTypesThatCanStack();
 
@@ -694,4 +695,59 @@ test("PrivateAPI._commitDocumentChanges unwraps TokenDocument and calls ATTRIBUT
 	assert.equal(seenDoc, actor, "TokenDocument must unwrap to its actor before updateDocumentAttributes");
 	assert.equal(actor.system.bankGold, 77);
 	SYSTEMS._currentSystem = false;
+});
+
+test("Bug #2: sellerChangeGiven routes multi-stack item currency through appendCurrencyChanges without negative stacks", async () => {
+	const merchant = new MockActor({
+		name: "Shopkeeper",
+		flags: { "item-piles": { data: { enabled: true, type: "merchant", keepZeroQuantity: false, canStackItems: "no" } } },
+		items: [
+			{ _id: "spRow10000000001", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 5 }, cost: 1, weight: 1, treasure: true } },
+			{ _id: "spRow20000000002", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 5 }, cost: 1, weight: 1, treasure: true } }
+		]
+	});
+
+	const gpCurrency = settingsStore.get("currencies")[0];
+	const tx = new Transaction(merchant);
+	await tx.appendCurrencyChanges(
+		[{ ...gpCurrency, quantity: 8 }],
+		{ remove: true, keepIfZero: false }
+	);
+	const prepared = tx.prepare();
+
+	for (const update of prepared.itemsToUpdate) {
+		assert.ok(update.system.quantity.value >= 0, `stack ${update._id} must never go negative (got ${update.system.quantity.value})`);
+	}
+	assert.equal(prepared.itemsToUpdate.find(u => u._id === "spRow10000000001")?.system.quantity.value, 0);
+	assert.equal(prepared.itemsToUpdate.find(u => u._id === "spRow20000000002")?.system.quantity.value, 2);
+
+	const { readFileSync } = await import("node:fs");
+	const privateApiSrc = readFileSync(new URL("../src/API/private-api.js", import.meta.url), "utf8");
+	const sellerChangeBlock = privateApiSrc.match(/for \(const change of itemPrices\.sellerChangeGiven\) \{[\s\S]*?\n\t\t\t\}/)?.[0] ?? "";
+	assert.ok(sellerChangeBlock.includes("sellerTransaction.appendCurrencyChanges"), "sellerChangeGiven must route through appendCurrencyChanges");
+	assert.ok(!sellerChangeBlock.includes("sellerTransaction.appendItemChanges"), "sellerChangeGiven must not call appendItemChanges directly on items[0]");
+});
+
+test("Bug #3: SharingUtilities.getSplitPlan expands multi-stack currency.items so secondary coin rows are split", () => {
+	const pileActor = new MockActor({
+		name: "Loot Pile",
+		flags: { "item-piles": { data: { enabled: true, type: "pile", canStackItems: "no", shareCurrenciesEnabled: true, splitAllEnabled: true } } },
+		items: [
+			{ _id: "gpSmall000000001", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 3 }, cost: 1, weight: 1, treasure: true } },
+			{ _id: "gpLarge000000002", name: "Gold Coins", type: "item", img: "systems/ose/assets/gold.png", system: { quantity: { value: 100 }, cost: 1, weight: 1, treasure: true } }
+		]
+	});
+	const targets = [
+		new MockActor({ name: "P1" }),
+		new MockActor({ name: "P2" }),
+		new MockActor({ name: "P3" }),
+		new MockActor({ name: "P4" })
+	];
+
+	const plan = SharingUtilities.getSplitPlan(pileActor, targets);
+	assert.equal(plan.itemCurrencies.length, 2, "both top-level Gold Coins stacks must appear in plan.itemCurrencies");
+	assert.deepEqual(
+		plan.itemCurrencies.map(entry => [entry.item.id, entry.item.system.quantity.value]),
+		[["gpSmall000000001", 3], ["gpLarge000000002", 100]]
+	);
 });

@@ -156,7 +156,14 @@ export function getSplitPlan(pile, targets, { splitter = null, shareData = null 
 			? PileUtilities.getActorItems(actor).filter(item => !untouchedIds.has(item.id) && !splitIds.has(item.id)
 				&& (targets.length === 1 || !PileUtilities.isCurrencyHolder(item)))
 			: [],
-		itemCurrencies: ownCurrencies.filter(currency => currency.type === "item" && currency.item && currency.quantity > 0),
+		itemCurrencies: ownCurrencies
+			.filter(currency => currency.type === "item" && currency.quantity > 0)
+			.flatMap(currency => {
+				const items = currency.items?.length ? currency.items : (currency.item ? [currency.item] : []);
+				return items
+					.filter(item => item && Utilities.getItemQuantity(item) > 0)
+					.map(item => ({ ...currency, item }));
+			}),
 		currencies
 	};
 }
